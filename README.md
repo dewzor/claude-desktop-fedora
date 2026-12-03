@@ -72,7 +72,7 @@ Anthropic publishes an official Linux build of Claude Desktop, but only as a `.d
 
 `build-official.sh`:
 
-1. Fetches the `InRelease` index of Anthropic's apt repository and checks its signature against Anthropic's release key. The script pins the key by fingerprint, `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`, the one in the Claude Code setup docs. It refuses an index past its `Valid-Until` date, so an old index can't be replayed once it expires (as long as the system clock is right)
+1. Fetches the `InRelease` index of Anthropic's apt repository (or `Release` with its detached `Release.gpg`, when `InRelease` is missing) and checks its signature against Anthropic's release key. The script pins the key by fingerprint, `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`, the one in the Claude Code setup docs. It refuses an index past its `Valid-Until` date, so an old index can't be replayed once it expires (as long as the system clock is right)
 2. Checks the `Packages` index against the SHA256 in the signed index and picks the newest `claude-desktop` entry
 3. Downloads that `.deb`, about 175 MB, and checks it against the SHA256 in the signed index
 4. Unpacks it and checks that the control file's version matches the signed index
@@ -156,7 +156,7 @@ Claude Code's terminal needs `node-pty`'s `prebuilds/linux-x64/pty.node`. Window
 ### `⚠ titleBarStyle pattern not found` during `build-fedora.sh`
 The legacy script's titlebar `sed` no longer matches current releases. It's harmless but it's also a sign you're on the wrong path. The official build already draws a correct native frame. Use `build-official.sh`.
 
-### `InRelease is not signed by Anthropic's release key` / `signature check failed`
+### `InRelease is not signed by Anthropic's release key` / `Release.gpg is not signed by Anthropic's release key` / `signature check failed`
 The apt index didn't verify against the pinned key, or it was signed with an expired or revoked key. Don't work around this with `--deb`. Check https://code.claude.com/docs/en/desktop-linux and the key at https://downloads.claude.ai/claude-desktop/key.asc for a key change, and open an issue.
 
 ### The daily update stopped working
