@@ -1,5 +1,13 @@
 # Changelog
 
+## v9.6 (2026-12-16)
+
+**The daily update works again.** Fix by [@vivekiist](https://github.com/vivekiist) in [#14](https://github.com/dewzor/claude-desktop-fedora/pull/14), reported in [#13](https://github.com/dewzor/claude-desktop-fedora/issues/13).
+
+- Since 2 December, Anthropic's apt repository no longer serves `InRelease`. It serves `Release` with a detached `Release.gpg` instead. `build-official.sh` stopped with "could not fetch .../InRelease", and the daily `claude-desktop-update` timer failed the same way, so installs stayed on 6.28899.6.
+- The script still tries `InRelease` first. Only when it gets a 404 does it fetch `Release` and `Release.gpg`. The signature is checked against the same pinned key, and the `Valid-Until` and SHA256 checks are unchanged. Any other fetch error still stops the build.
+- `claude-desktop-builder` 1.0.6 on COPR.
+
 ## v9.5 (2026-11-22)
 
 **New desktop data files no longer break the daily update.**

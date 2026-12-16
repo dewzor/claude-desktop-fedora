@@ -1,5 +1,5 @@
 Name:           claude-desktop-builder
-Version:        1.0.5
+Version:        1.0.6
 Release:        1%{?dist}
 Summary:        Builds and updates Claude Desktop for Fedora from the official upstream build
 
@@ -84,6 +84,10 @@ fi
 %dir %{_sharedstatedir}/%{name}
 
 %changelog
+* Wed Dec 16 2026 dewzor <16418668+dewzor@users.noreply.github.com> - 1.0.6-1
+- Read Release with its detached Release.gpg when Anthropic's apt
+  repository has no InRelease, so the daily update works again (#13, #14)
+
 * Sun Nov 22 2026 dewzor <16418668+dewzor@users.noreply.github.com> - 1.0.5-1
 - Package new files under /usr/share/ and stop with a list of paths to
   report if upstream adds files outside the known paths.
