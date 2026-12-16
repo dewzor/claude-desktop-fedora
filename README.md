@@ -1,12 +1,12 @@
-# Claude Desktop for Fedora 44
+# Claude Desktop for Fedora 45
 
-Install **Claude Desktop on Fedora 44** as a native RPM, built from Anthropic's **official Linux x86_64 build**. Unmodified upstream payload, Chromium sandbox on, Claude Code and Cowork working. Tested on Fedora 44 with KDE Plasma (Wayland) and GNOME (Wayland), on Fedora 43 with Xfce (X11), and builds and installs on Fedora 45.
+Install **Claude Desktop on Fedora 45** as a native RPM, built from Anthropic's **official Linux x86_64 build**. Unmodified upstream payload, Chromium sandbox on, Claude Code and Cowork working. Tested on Fedora 45 with KDE Plasma (Wayland), on Fedora 44 with KDE Plasma (Wayland) and GNOME (Wayland), and on Fedora 43 with Xfce (X11).
 
 **TL;DR:** `./build-official.sh && sudo dnf install build/official/claude-desktop-*.rpm`
 
 > Unofficial packaging. Anthropic ships the app; this repo only rewraps it for `dnf`. If you hit a packaging bug, open an issue here, not with Anthropic.
 
-## Install Claude Desktop on Fedora 44
+## Install Claude Desktop on Fedora 45
 
 ```bash
 sudo dnf install rpm-build binutils file xz curl gnupg2
@@ -45,14 +45,14 @@ Removing the package leaves Claude Desktop alone:
 sudo dnf remove claude-desktop-builder
 ```
 
-## What works on Fedora 44
+## What works on Fedora 45, 44 and 43
 
 | Feature | Status |
 | --- | --- |
+| Fedora 45, KDE Plasma (Wayland) | Tested |
 | Fedora 44, KDE Plasma (Wayland) | Tested |
 | Fedora 44, GNOME (Wayland) | Tested |
 | Fedora 43, Xfce (X11) | Tested |
-| Fedora 45 | Builds and installs |
 | Claude Code tab (integrated terminal) | Working |
 | Cowork | Working |
 | MCP (Model Context Protocol) | Working |
@@ -140,7 +140,7 @@ Earlier versions of this repo (`build-fedora.sh`, still in the tree) rebuilt Cla
 
 Net effect: the app starts, but **the Claude Code tab does not work**. The official Linux build ships both modules as real ELF x86-64 objects, and its native frame is already correct, so none of the old patching is needed.
 
-## Troubleshooting on Fedora 44
+## Troubleshooting on Fedora 45
 
 Exact error strings and what they mean. All of these are fixed by building with `build-official.sh`.
 
@@ -198,7 +198,10 @@ Known limits on current releases: the Claude Code tab doesn't work (see above), 
 
 ## FAQ
 
-### Does Claude Desktop work on Fedora 44?
+### Does Claude Desktop work on Fedora 45?
+Yes, tested on Fedora 45 with KDE Plasma (Wayland).
+
+### Does it work on Fedora 44?
 Yes, tested on Fedora 44 with KDE Plasma (Wayland) and GNOME (Wayland).
 
 ### Does it work on Fedora 43 or older?
