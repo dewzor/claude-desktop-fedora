@@ -146,6 +146,55 @@ WORK="$(mktemp -d -t claude-desktop-rpm.XXXXXXXX)"
 
 sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
+# Split a clearsigned InRelease into its message and a detached armored
+# signature the way apt does (SplitClearSignedFile in apt-pkg/contrib/gpgv.cc)
+# instead of letting gpg check it as a clearsigned file. gpg hashes a
+# clearsigned message as canonical text, but the repository signs the message
+# bytes in binary mode (signature class 0x00), so gpg reports BADSIG on a good
+# file. apt writes the message lines joined by "\n", with no newline after the
+# last one (that line break belongs to the signature armor), undoes dash
+# escaping, and verifies the result with the detached signature. That message
+# file is exactly what was signed, so nothing below reads unsigned bytes.
+# Like apt, refuse anything outside the signed message and its one signature
+# block, and any line beginning with "-" that is not a dash escape.
+split_inrelease() {
+    local in="$1" msg="$2" sig="$3" why
+    : > "$msg"; : > "$sig"
+    why="$(LC_ALL=C awk -v msg="$msg" -v sig="$sig" '
+        function fail(m) { print m; bad = 1; exit }
+        st == 0 {
+            if ($0 == "-----BEGIN PGP SIGNED MESSAGE-----") st = 1
+            else if ($0 !~ /^[ \t]*$/) fail("data before the signed message")
+            next
+        }
+        st == 1 {
+            if ($0 == "") st = 2
+            else if ($0 !~ /^Hash: /) fail("unexpected armor header: " $0)
+            next
+        }
+        st == 2 {
+            if ($0 == "-----BEGIN PGP SIGNATURE-----") {
+                if (n == 0) fail("empty signed message")
+                st = 3; print > sig; next
+            }
+            if (substr($0, 1, 2) == "- ") $0 = substr($0, 3)
+            else if (substr($0, 1, 1) == "-") fail("unescaped dash line in the signed message")
+            printf "%s%s", (n++ ? "\n" : ""), $0 > msg
+            next
+        }
+        st == 3 {
+            print > sig
+            if ($0 == "-----END PGP SIGNATURE-----") st = 4
+            else if ($0 ~ /^-----/) fail("unexpected armor line in the signature")
+            next
+        }
+        st == 4 { if ($0 !~ /^[ \t]*$/) fail("data after the signature") }
+        END {
+            if (bad) exit 1
+            if (st != 4) { print "truncated clearsigned file"; exit 1 }
+        }' "$in")" || die "InRelease is not a valid clearsigned file: ${why:-awk failed}"
+}
+
 # Walk the apt chain of trust: pinned key -> InRelease (or Release plus
 # Release.gpg) signature (and its Valid-Until, so an old index cannot be
 # replayed) -> Packages checksum -> newest claude-desktop entry. Sets LATEST_VERSION, LATEST_SHA256,
@@ -156,20 +205,20 @@ resolve_latest() {
     anthropic_key | gpg --homedir "$gnupg" --batch --quiet --import 2>/dev/null \
         || die "could not import Anthropic's release key"
 
-    # Prefer the clearsigned InRelease. Anthropic's repository stopped serving
-    # it on 2026-12-02 and now publishes Release with a detached Release.gpg,
-    # so fall back to that pair when InRelease is missing (HTTP 404). Either
-    # way the same pinned-key status check below decides; any other fetch
-    # error still stops here.
+    # Prefer the clearsigned InRelease, split and verified as apt does (see
+    # split_inrelease). Anthropic's repository served no InRelease for a while
+    # from 2026-12-02, only Release with a detached Release.gpg, so fall back
+    # to that pair when InRelease is missing (HTTP 404). Either way the same
+    # pinned-key status check below decides; any other fetch error still
+    # stops here.
     local base="$APT_BASE/dists/stable" http signed_by
     http="$(curl -sS --max-time 60 -o "$WORK/InRelease" -w '%{http_code}' "$base/InRelease")" \
         || die "could not fetch $base/InRelease"
     if [ "$http" = 200 ]; then
         signed_by="InRelease"
-        # --decrypt on a clearsigned file writes out only the signed text, so
-        # nothing below reads bytes the signature does not cover.
+        split_inrelease "$WORK/InRelease" "$WORK/Release" "$WORK/InRelease.sig"
         status="$(gpg --homedir "$gnupg" --batch --status-fd 1 \
-                      --output "$WORK/Release" --decrypt "$WORK/InRelease" 2>/dev/null)" \
+                      --verify "$WORK/InRelease.sig" "$WORK/Release" 2>/dev/null)" \
             || die "InRelease signature check failed"
     elif [ "$http" = 404 ]; then
         signed_by="Release.gpg"
