@@ -192,7 +192,26 @@ split_inrelease() {
         END {
             if (bad) exit 1
             if (st != 4) { print "truncated clearsigned file"; exit 1 }
-        }' "$in")" || die "InRelease is not a valid clearsigned file: ${why:-awk failed}"
+        }' "$in")" || { warn "InRelease is not a valid clearsigned file: ${why:-awk failed}"; return 1; }
+}
+
+# Read gpg --status-fd output. gpg exits 0 for a mathematically valid
+# signature even when the key has expired or been revoked, so read the status
+# lines. Any bad, expired, revoked or unverifiable signature fails the check.
+# One signature (one NEWSIG group) must be GOODSIG with a VALIDSIG whose last
+# field, the signing primary key, is the pinned fingerprint.
+# Returns 0 when pinned and good, 2 when bad/expired/revoked, 1 otherwise.
+pinned_verdict() {
+    printf '%s\n' "$1" | awk -v f="$KEY_FPR" '
+        $2 == "NEWSIG" { g++ }
+        $2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)$/ { bad = 1 }
+        $2 == "GOODSIG" { good[g] = 1 }
+        $2 == "VALIDSIG" && $NF == f { pinned[g] = 1 }
+        END {
+            if (bad) exit 2
+            for (i in good) if (pinned[i]) exit 0
+            exit 1
+        }'
 }
 
 # Walk the apt chain of trust: pinned key -> InRelease (or Release plus
@@ -205,23 +224,35 @@ resolve_latest() {
     anthropic_key | gpg --homedir "$gnupg" --batch --quiet --import 2>/dev/null \
         || die "could not import Anthropic's release key"
 
-    # Prefer the clearsigned InRelease, split and verified as apt does (see
-    # split_inrelease). Anthropic's repository served no InRelease for a while
-    # from 2026-12-02, only Release with a detached Release.gpg, so fall back
-    # to that pair when InRelease is missing (HTTP 404). Either way the same
-    # pinned-key status check below decides; any other fetch error still
-    # stops here.
-    local base="$APT_BASE/dists/stable" http signed_by
+    # Two signed forms of the same index, each checked against the pinned key:
+    # the clearsigned InRelease (split and verified as apt does, see
+    # split_inrelease) and Release with a detached Release.gpg. Anthropic's
+    # repository has switched between them and broken one or the other
+    # (InRelease missing from 2026-12-02, then served with a signature gpg
+    # cannot check as a clearsigned file on 2026-12-18), so a failure of any
+    # kind on InRelease falls back to the detached pair. Both paths go through
+    # the same pinned-key status check and the Valid-Until check below, so the
+    # fallback accepts nothing that InRelease itself would not.
+    local base="$APT_BASE/dists/stable" http signed_by="" verdict
     http="$(curl -sS --max-time 60 -o "$WORK/InRelease" -w '%{http_code}' "$base/InRelease")" \
-        || die "could not fetch $base/InRelease"
+        || http="fetch-error"
     if [ "$http" = 200 ]; then
-        signed_by="InRelease"
-        split_inrelease "$WORK/InRelease" "$WORK/Release" "$WORK/InRelease.sig"
-        status="$(gpg --homedir "$gnupg" --batch --status-fd 1 \
-                      --verify "$WORK/InRelease.sig" "$WORK/Release" 2>/dev/null)" \
-            || die "InRelease signature check failed"
-    elif [ "$http" = 404 ]; then
-        signed_by="Release.gpg"
+        if split_inrelease "$WORK/InRelease" "$WORK/Release" "$WORK/InRelease.sig"; then
+            status="$(gpg --homedir "$gnupg" --batch --status-fd 1 \
+                          --verify "$WORK/InRelease.sig" "$WORK/Release" 2>/dev/null)" || true
+            verdict=0; pinned_verdict "$status" || verdict=$?
+            if [ "$verdict" = 0 ]; then
+                signed_by="InRelease"
+            else
+                warn "InRelease failed the pinned-key signature check; trying Release + Release.gpg"
+            fi
+        fi
+    else
+        warn "InRelease unavailable (HTTP $http); trying Release + Release.gpg"
+    fi
+
+    if [ -z "$signed_by" ]; then
+        rm -f "$WORK/Release" "$WORK/Release.gpg"
         curl -fsS --max-time 60 -o "$WORK/Release" "$base/Release" \
             || die "could not fetch $base/Release"
         curl -fsS --max-time 60 -o "$WORK/Release.gpg" "$base/Release.gpg" \
@@ -229,32 +260,14 @@ resolve_latest() {
         # A detached signature covers every byte of Release, so the file read
         # below is exactly what was signed.
         status="$(gpg --homedir "$gnupg" --batch --status-fd 1 \
-                      --verify "$WORK/Release.gpg" "$WORK/Release" 2>/dev/null)" \
-            || die "Release.gpg signature check failed"
-    else
-        die "could not fetch $base/InRelease (HTTP $http)"
+                      --verify "$WORK/Release.gpg" "$WORK/Release" 2>/dev/null)" || true
+        verdict=0; pinned_verdict "$status" || verdict=$?
+        case "$verdict" in
+            0) signed_by="Release.gpg" ;;
+            2) die "neither InRelease nor Release.gpg verified; Release.gpg carries a bad, expired or revoked signature" ;;
+            *) die "neither InRelease nor Release.gpg is signed by Anthropic's release key $KEY_FPR" ;;
+        esac
     fi
-    # gpg exits 0 for a mathematically valid signature even when the key has
-    # expired or been revoked, so read the status lines. Any bad, expired,
-    # revoked or unverifiable signature fails the check. One signature (one
-    # NEWSIG group) must be GOODSIG with a VALIDSIG whose last field, the
-    # signing primary key, is the pinned fingerprint.
-    local verdict=0
-    printf '%s\n' "$status" | awk -v f="$KEY_FPR" '
-        $2 == "NEWSIG" { g++ }
-        $2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)$/ { bad = 1 }
-        $2 == "GOODSIG" { good[g] = 1 }
-        $2 == "VALIDSIG" && $NF == f { pinned[g] = 1 }
-        END {
-            if (bad) exit 2
-            for (i in good) if (pinned[i]) exit 0
-            exit 1
-        }' || verdict=$?
-    case "$verdict" in
-        0) ;;
-        2) die "$signed_by carries a bad, expired or revoked signature; refusing it" ;;
-        *) die "$signed_by is not signed by Anthropic's release key $KEY_FPR" ;;
-    esac
 
     valid_until="$(sed -n 's/^Valid-Until: //p' "$WORK/Release")"
     [ -n "$valid_until" ] || die "the signed index carries no Valid-Until date"
