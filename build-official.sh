@@ -554,10 +554,57 @@ info "building RPM (~530 MB payload, usually under a minute; log: $WORK/rpmbuild
 # core, several minutes on this payload. This RPM is built on your machine
 # and installed right away, so a small file buys nothing. Level 3 on one
 # core takes seconds and little memory, even on small machines.
+# rpmbuild reports no progress of its own, so estimate it from the bytes it
+# (and its finished %prep/%install children) has read. Measured on a 680 MB
+# payload: about 4.5x the payload when packing starts, 6.25x at the end.
+# The first part is quick, so it only gets a quarter of the bar.
+rpm_progress() {
+    local total=$1 start=$SECONDS pid read_bytes x pct=0 new fill bar
+    while kill -0 $$ 2>/dev/null; do
+        pid="$(pgrep -P $$ -x rpmbuild)" || pid=""
+        read_bytes=""
+        if [ -n "$pid" ]; then
+            read_bytes="$(awk '/^rchar/ {print $2}' "/proc/$pid/io" 2>/dev/null)" || read_bytes=""
+        fi
+        if [ -n "$read_bytes" ]; then
+            x=$(( read_bytes * 100 / total ))
+            if [ "$x" -lt 450 ]; then new=$(( x * 25 / 450 ))
+            else new=$(( 25 + (x - 450) * 74 / 175 )); fi
+            [ "$new" -gt 99 ] && new=99
+            [ "$new" -gt "$pct" ] && pct=$new
+        fi
+        printf -v bar '%*s' 30 ''
+        fill=$(( pct * 30 / 100 ))
+        bar="${bar:0:fill}"; bar="${bar// /#}"
+        printf '\r    [%-30s] ~%2d%%  %ds ' "$bar" "$pct" $(( SECONDS - start )) >&2
+        sleep 0.5
+    done
+}
+
+progress_pid=""
+if [ -t 2 ]; then
+    payload_bytes="$(du -sb "$WORK/payload" | cut -f1)"
+    rpm_progress "$payload_bytes" &
+    progress_pid=$!
+    progress_start=$SECONDS
+fi
+# rpmbuild stays in the foreground so that Ctrl-C still stops it.
+rc=0
 rpmbuild --define "_topdir $RB" \
     --define "_binary_payload w3.zstdio" \
     -bb "$RB/SPECS/claude-desktop.spec" \
-    > "$WORK/rpmbuild.log" 2>&1 \
+    > "$WORK/rpmbuild.log" 2>&1 || rc=$?
+if [ -n "$progress_pid" ]; then
+    kill "$progress_pid" 2>/dev/null || :
+    wait "$progress_pid" 2>/dev/null || :
+    # Leave the result on screen: a full bar and the time, or just end the line.
+    if [ "$rc" -eq 0 ]; then
+        printf '\r\033[K    [##############################] 100%%  %ds\n' $(( SECONDS - progress_start )) >&2
+    else
+        printf '\n' >&2
+    fi
+fi
+[ "$rc" -eq 0 ] \
     || { tail -30 "$WORK/rpmbuild.log" >&2; die "rpmbuild failed (full log: $WORK/rpmbuild.log)"; }
 
 RPM="$(find "$RB/RPMS" -name '*.rpm' -print -quit)"
