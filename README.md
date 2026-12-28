@@ -72,7 +72,7 @@ Anthropic publishes an official Linux build of Claude Desktop, but only as a `.d
 
 `build-official.sh`:
 
-1. Fetches the `InRelease` index of Anthropic's apt repository (or `Release` with its detached `Release.gpg`, when `InRelease` is missing) and checks its signature against Anthropic's release key. The script pins the key by fingerprint, `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`, the one in the Claude Code setup docs. It refuses an index past its `Valid-Until` date, so an old index can't be replayed once it expires (as long as the system clock is right)
+1. Fetches the `InRelease` index of Anthropic's apt repository (or `Release` with its detached `Release.gpg`, when `InRelease` is missing or fails the signature check) and checks its signature against Anthropic's release key. The script pins the key by fingerprint, `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`, the one in the Claude Code setup docs. It refuses an index past its `Valid-Until` date, so an old index can't be replayed once it expires (as long as the system clock is right)
 2. Checks the `Packages` index against the SHA256 in the signed index and picks the newest `claude-desktop` entry
 3. Downloads that `.deb`, about 175 MB, and checks it against the SHA256 in the signed index
 4. Unpacks it and checks that the control file's version matches the signed index

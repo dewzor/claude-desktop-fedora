@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**The daily update works again, now that `InRelease` is back with a bad signature.**
+
+- Anthropic's apt repository serves `InRelease` again, but its inline signature is broken: it is a binary-document signature (class 0x00) over the text without its final newline, so gpg and apt's `gpgv` both report it as `BADSIG`. The detached `Release.gpg` over the very same text is good. The fallback from v9.6 only covered a 404, so `build-official.sh` stopped with "InRelease signature check failed", and the daily `claude-desktop-update` timer failed the same way. Installs stayed on 20.3155.1 when 20.3155.2 was out.
+- The script still tries `InRelease` first. When it is missing or fails the signature check, it fetches `Release` and `Release.gpg` and checks them the same way: the same pinned key, no bad, expired or revoked signatures, and the same `Valid-Until` and SHA256 checks. Nothing from a rejected `InRelease` is used. Any HTTP status other than 200 or 404 still stops the build.
+- A bad signature is now reported as one ("carries a bad, expired or revoked signature") instead of the generic "signature check failed".
+
 ## v9.6 (2026-12-16)
 
 **The daily update works again.** Fix by [@vivekiist](https://github.com/vivekiist) in [#14](https://github.com/dewzor/claude-desktop-fedora/pull/14), reported in [#13](https://github.com/dewzor/claude-desktop-fedora/issues/13).
