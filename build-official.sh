@@ -146,52 +146,15 @@ WORK="$(mktemp -d -t claude-desktop-rpm.XXXXXXXX)"
 
 sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
-# Walk the apt chain of trust: pinned key -> InRelease (or Release plus
-# Release.gpg) signature (and its Valid-Until, so an old index cannot be
-# replayed) -> Packages checksum -> newest claude-desktop entry. Sets LATEST_VERSION, LATEST_SHA256,
-# LATEST_FILENAME and LATEST_SIZE. Prints nothing on success.
-resolve_latest() {
-    local gnupg="$WORK/gnupg" status valid_until index want entry
-    mkdir -p -m 700 "$gnupg"
-    anthropic_key | gpg --homedir "$gnupg" --batch --quiet --import 2>/dev/null \
-        || die "could not import Anthropic's release key"
-
-    # Prefer the clearsigned InRelease. Anthropic's repository stopped serving
-    # it on 2026-12-02 and now publishes Release with a detached Release.gpg,
-    # so fall back to that pair when InRelease is missing (HTTP 404). Either
-    # way the same pinned-key status check below decides; any other fetch
-    # error still stops here.
-    local base="$APT_BASE/dists/stable" http signed_by
-    http="$(curl -sS --max-time 60 -o "$WORK/InRelease" -w '%{http_code}' "$base/InRelease")" \
-        || die "could not fetch $base/InRelease"
-    if [ "$http" = 200 ]; then
-        signed_by="InRelease"
-        # --decrypt on a clearsigned file writes out only the signed text, so
-        # nothing below reads bytes the signature does not cover.
-        status="$(gpg --homedir "$gnupg" --batch --status-fd 1 \
-                      --output "$WORK/Release" --decrypt "$WORK/InRelease" 2>/dev/null)" \
-            || die "InRelease signature check failed"
-    elif [ "$http" = 404 ]; then
-        signed_by="Release.gpg"
-        curl -fsS --max-time 60 -o "$WORK/Release" "$base/Release" \
-            || die "could not fetch $base/Release"
-        curl -fsS --max-time 60 -o "$WORK/Release.gpg" "$base/Release.gpg" \
-            || die "could not fetch $base/Release.gpg"
-        # A detached signature covers every byte of Release, so the file read
-        # below is exactly what was signed.
-        status="$(gpg --homedir "$gnupg" --batch --status-fd 1 \
-                      --verify "$WORK/Release.gpg" "$WORK/Release" 2>/dev/null)" \
-            || die "Release.gpg signature check failed"
-    else
-        die "could not fetch $base/InRelease (HTTP $http)"
-    fi
-    # gpg exits 0 for a mathematically valid signature even when the key has
-    # expired or been revoked, so read the status lines. Any bad, expired,
-    # revoked or unverifiable signature fails the check. One signature (one
-    # NEWSIG group) must be GOODSIG with a VALIDSIG whose last field, the
-    # signing primary key, is the pinned fingerprint.
-    local verdict=0
-    printf '%s\n' "$status" | awk -v f="$KEY_FPR" '
+# Judge gpg's --status-fd output for the apt index. gpg exits 0 for a
+# mathematically valid signature even when the key has expired or been
+# revoked, so read the status lines. Any bad, expired, revoked or
+# unverifiable signature fails the check. One signature (one NEWSIG group)
+# must be GOODSIG with a VALIDSIG whose last field, the signing primary key,
+# is the pinned fingerprint. Returns 0 (good), 2 (bad, expired or revoked)
+# or 1 (not signed by the pinned key).
+check_signature_status() {
+    printf '%s\n' "$1" | awk -v f="$KEY_FPR" '
         $2 == "NEWSIG" { g++ }
         $2 ~ /^(BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)$/ { bad = 1 }
         $2 == "GOODSIG" { good[g] = 1 }
@@ -200,7 +163,69 @@ resolve_latest() {
             if (bad) exit 2
             for (i in good) if (pinned[i]) exit 0
             exit 1
-        }' || verdict=$?
+        }'
+}
+
+# Walk the apt chain of trust: pinned key -> InRelease (or Release plus
+# Release.gpg) signature (and its Valid-Until, so an old index cannot be
+# replayed) -> Packages checksum -> newest claude-desktop entry. Sets
+# LATEST_VERSION, LATEST_SHA256, LATEST_FILENAME and LATEST_SIZE. Prints
+# nothing on success.
+resolve_latest() {
+    local gnupg="$WORK/gnupg" status valid_until index want entry
+    mkdir -p -m 700 "$gnupg"
+    anthropic_key | gpg --homedir "$gnupg" --batch --quiet --import 2>/dev/null \
+        || die "could not import Anthropic's release key"
+
+    # The index comes signed two ways: the clearsigned InRelease, and Release
+    # with a detached Release.gpg. Like apt, prefer InRelease, and fall back
+    # to Release + Release.gpg, under exactly the same checks, when InRelease
+    # is missing (HTTP 404, as from 2026-12-02) or does not pass the
+    # signature check. Since late December 2026 Anthropic has served an
+    # InRelease whose inline signature is a binary-document signature (class
+    # 0x00) over the text without its final newline, so gpg and apt's gpgv
+    # both report BADSIG, while Release.gpg over the very same text is good.
+    # Any other HTTP status or fetch error still stops here.
+    local base="$APT_BASE/dists/stable" http signed_by verdict gpg_rc
+    http="$(curl -sS --max-time 60 -o "$WORK/InRelease" -w '%{http_code}' "$base/InRelease")" \
+        || die "could not fetch $base/InRelease"
+    verdict=1
+    if [ "$http" = 200 ]; then
+        signed_by="InRelease"
+        # --decrypt on a clearsigned file writes out only the signed text, so
+        # nothing below reads bytes the signature does not cover. Judge the
+        # status lines even when gpg fails, so a BADSIG is reported as one; a
+        # failing gpg never counts as good.
+        gpg_rc=0
+        verdict=0
+        status="$(gpg --homedir "$gnupg" --batch --status-fd 1 \
+                      --output "$WORK/Release" --decrypt "$WORK/InRelease" 2>/dev/null)" \
+            || gpg_rc=1
+        check_signature_status "$status" || verdict=$?
+        [ "$verdict" -ne 0 ] || [ "$gpg_rc" -eq 0 ] || verdict=1
+        [ "$verdict" -eq 0 ] \
+            || warn "InRelease did not pass the signature check; trying Release + Release.gpg"
+    elif [ "$http" != 404 ]; then
+        die "could not fetch $base/InRelease (HTTP $http)"
+    fi
+    if [ "$verdict" -ne 0 ]; then
+        signed_by="Release.gpg"
+        # Never let a byte of a rejected InRelease reach the checks below.
+        rm -f -- "$WORK/Release"
+        curl -fsS --max-time 60 -o "$WORK/Release" "$base/Release" \
+            || die "could not fetch $base/Release"
+        curl -fsS --max-time 60 -o "$WORK/Release.gpg" "$base/Release.gpg" \
+            || die "could not fetch $base/Release.gpg"
+        # A detached signature covers every byte of Release, so the file read
+        # below is exactly what was signed.
+        gpg_rc=0
+        verdict=0
+        status="$(gpg --homedir "$gnupg" --batch --status-fd 1 \
+                      --verify "$WORK/Release.gpg" "$WORK/Release" 2>/dev/null)" \
+            || gpg_rc=1
+        check_signature_status "$status" || verdict=$?
+        [ "$verdict" -ne 0 ] || [ "$gpg_rc" -eq 0 ] || verdict=1
+    fi
     case "$verdict" in
         0) ;;
         2) die "$signed_by carries a bad, expired or revoked signature; refusing it" ;;
